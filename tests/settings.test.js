@@ -18,6 +18,8 @@ test('normalizeSettings returns defaults', () => {
         proxyPassword: '',
         bypassVpnEnabled: false,
         bypassVpnInterface: '',
+        audioFormat: 'opus',
+        streamUpload: true,
     });
 });
 
@@ -53,6 +55,8 @@ test('normalizeSettings trims values and preserves empty api key', () => {
         proxyPassword: 'pass',
         bypassVpnEnabled: true,
         bypassVpnInterface: 'enp6s0',
+        audioFormat: 'opus',
+        streamUpload: true,
     });
 });
 
@@ -77,6 +81,8 @@ test('normalizeSettings falls back for blank endpoint/model/format', () => {
         proxyPassword: '',
         bypassVpnEnabled: false,
         bypassVpnInterface: '',
+        audioFormat: 'opus',
+        streamUpload: true,
     });
 });
 
@@ -112,6 +118,8 @@ test('normalizeSettings handles non-string values safely', () => {
         proxyPassword: '',
         bypassVpnEnabled: false,
         bypassVpnInterface: '',
+        audioFormat: 'opus',
+        streamUpload: true,
     });
 });
 
@@ -136,6 +144,8 @@ test('normalizeSettings falls back to socks5 for unknown proxy type', () => {
         proxyPassword: '',
         bypassVpnEnabled: false,
         bypassVpnInterface: '',
+        audioFormat: 'opus',
+        streamUpload: true,
     });
 });
 
@@ -144,4 +154,12 @@ test('normalizeSettings preserves the sound preference and defaults invalid valu
     assertEqual(normalizeSettings({soundsEnabled: true}).soundsEnabled, true);
     assertEqual(normalizeSettings({soundsEnabled: 'false'}).soundsEnabled, true);
     assertEqual(normalizeSettings({soundsEnabled: null}).soundsEnabled, true);
+});
+
+test('normalizeSettings selects WAV and streaming preferences', () => {
+    const wav = normalizeSettings({audioFormat: ' WAV ', streamUpload: false});
+    assertDeepEqual([wav.audioFormat, wav.streamUpload], ['wav', false]);
+
+    const unknown = normalizeSettings({audioFormat: 'mp3', streamUpload: 'no'});
+    assertDeepEqual([unknown.audioFormat, unknown.streamUpload], ['opus', true]);
 });

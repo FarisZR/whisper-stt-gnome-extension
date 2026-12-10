@@ -65,6 +65,40 @@ eval_shell '(async () => {
     }
     return detector.hasSpeech() ? "SHELL_METER_OK" : "SHELL_METER_SILENT";
 })()' | rg 'true,.*SHELL_METER_OK'
+eval_shell '(async () => {
+    const Main = await import("resource:///org/gnome/shell/ui/main.js");
+    const base = Main.extensionManager.lookup("whisper-stt@fariszr.com").dir.get_uri();
+    const {spawnLineProcess} = await import(`${base}/src/gnome/process.js`);
+    const {buildRecordingCommand} = await import(`${base}/src/core/pipelineCommand.js`);
+    const {startStreamingUpload} = await import(`${base}/src/gnome/streamingUpload.js`);
+    const GLib = (await import("gi://GLib")).default;
+    const Soup = (await import("gi://Soup?version=3.0")).default;
+    const server = new Soup.Server();
+    let received = 0;
+    server.add_handler(null, (_server, message) => {
+        received = message.get_request_body().length;
+        message.set_status(200, null);
+        message.set_response("application/json", Soup.MemoryUse.COPY, new TextEncoder().encode(JSON.stringify({text: "ok"})));
+    });
+    server.listen_local(0, Soup.ServerListenOptions.IPV4_ONLY);
+    const path = GLib.build_filenamev([GLib.get_tmp_dir(), `whisper-stt-smoke-${GLib.uuid_string_random()}.ogg`]);
+    const command = buildRecordingCommand(path);
+    command.splice(command.indexOf("pulsesrc"), 1, "audiotestsrc", "is-live=true");
+    const recorder = spawnLineProcess(command);
+    const upload = startStreamingUpload(path, {endpoint: `${server.get_uris()[0].to_string()}v1/audio/transcriptions`, model: "whisper-1"}, {mimeType: "audio/ogg"});
+    try {
+        await new Promise(resolve => GLib.timeout_add(GLib.PRIORITY_DEFAULT, 700, () => {
+            resolve(); return GLib.SOURCE_REMOVE;
+        }));
+        await recorder.stop();
+        const result = await upload.finish();
+        const size = GLib.file_get_contents(path)[1].length;
+        return result.stdout.startsWith(JSON.stringify({text: "ok"})) && received > size && size > 0 ? "SHELL_STREAM_OK" : `SHELL_STREAM_BAD ${received} ${size}`;
+    } finally {
+        server.disconnect();
+        GLib.unlink(path);
+    }
+})()' | rg 'true,.*SHELL_STREAM_OK'
 eval_shell '(async () => { const Main = await import("resource:///org/gnome/shell/ui/main.js"); const e = Main.extensionManager.lookup("whisper-stt@fariszr.com").stateObj; e._overlay.show(); e._overlay.update(0.8); const count = e._overlay._bars.length; const GLib = (await import("gi://GLib")).default; await new Promise(resolve => GLib.timeout_add(GLib.PRIORITY_DEFAULT, 500, () => { resolve(); return GLib.SOURCE_REMOVE; })); if (e._overlay._targetLevel !== 0) throw new Error("stale levels must decay"); e._overlay.hide(); return count; })()' | rg "true, '18'"
 gjs -m "$ROOT_DIR/tests/prefs-smoke.js" "$SMOKE_EXTENSION"
 gnome-extensions disable whisper-stt@fariszr.com

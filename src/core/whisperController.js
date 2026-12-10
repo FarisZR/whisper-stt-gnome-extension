@@ -76,6 +76,7 @@ export class WhisperController {
             this._state = 'idle';
             const session = this._session;
             this._session = null;
+            session?.upload?.abort();
             if (session)
                 await this._runBestEffort(() => this._deps.cleanupRecording(session.path), 1000);
             return;
@@ -85,6 +86,7 @@ export class WhisperController {
         this._deps.hideOverlay();
         this._state = 'idle';
         this._session = null;
+        session.upload?.abort();
 
         await this._runBestEffort(
             () => session.recorder.stop(),
@@ -95,7 +97,7 @@ export class WhisperController {
 
     async _startRecording() {
         const settings = normalizeSettings(this._deps.getSettings());
-        const path = this._deps.createRecordingPath();
+        const path = this._deps.createRecordingPath(settings);
         const speechDetector = createSpeechDetector();
         let recorder = null;
 
@@ -105,13 +107,14 @@ export class WhisperController {
                     return;
                 speechDetector.pushLevel(level);
                 this._deps.updateOverlay(level);
-            });
+            }, settings);
             if (this._disabled) {
                 await this._runBestEffort(() => recorder.stop(), this._timeouts.recorderStop);
                 await this._runBestEffort(() => this._deps.cleanupRecording(path), 1000);
                 return;
             }
 
+            const upload = this._startUpload(path, settings);
             let cancel;
             const cancellation = new Promise(resolve => { cancel = resolve; });
             this._session = {
@@ -122,6 +125,7 @@ export class WhisperController {
                 settings,
                 recorder,
                 speechDetector,
+                upload,
             };
 
             this._deps.showOverlay();
@@ -170,7 +174,7 @@ export class WhisperController {
             }
 
             const transcript = await this._runWithTimeout(
-                () => this._deps.transcribeRecording(session.path, session.settings),
+                () => this._transcribe(session),
                 this._timeouts.transcription,
                 session.cancellation
             );
@@ -210,12 +214,41 @@ export class WhisperController {
         } finally {
             this._session = null;
             this._state = 'idle';
+            session.upload?.abort();
 
             if (!this._disabled && !session.discarded && normalizeSettings(this._deps.getSettings()).soundsEnabled)
                 void this._runBestEffort(() => this._deps.playTone(toneKind));
             this._deps.cancelTranscription?.();
             await this._runBestEffort(() => this._deps.cleanupRecording(session.path), 1000);
         }
+    }
+
+    // Streaming starts the request (DNS, TLS, upload) while the user is still
+    // speaking, so stopping only waits for the server to transcribe.
+    _startUpload(path, settings) {
+        if (!settings.streamUpload || typeof this._deps.startUpload !== 'function')
+            return null;
+
+        try {
+            return this._deps.startUpload(path, settings) ?? null;
+        } catch (error) {
+            console.error('[whisper-stt] Could not start streaming upload:', error);
+            return null;
+        }
+    }
+
+    async _transcribe(session) {
+        if (session.upload) {
+            try {
+                return await this._deps.finishUpload(session.upload);
+            } catch (error) {
+                if (this._disabled || session.discarded)
+                    throw error;
+                console.warn(`[whisper-stt] Streaming upload failed, retrying with a regular upload: ${error.message}`);
+            }
+        }
+
+        return await this._deps.transcribeRecording(session.path, session.settings);
     }
 
     async _runBestEffort(action, timeoutMs = this._timeouts.operation) {

@@ -52,6 +52,31 @@ function _assertFinalizedWav(path) {
         'WAV RIFF size was not finalized');
 }
 
+function _assertFinalizedOggOpus(path) {
+    const [success, bytes] = GLib.file_get_contents(path);
+    assert(success, `failed to read ${path}`);
+
+    assert(bytes.length > 27, `Ogg file is too small: ${bytes.length} bytes`);
+    assert(_ascii(bytes, 0, 4) === 'OggS', 'Ogg file is missing OggS capture pattern');
+    assert(_ascii(bytes, 28, 8) === 'OpusHead', 'Ogg stream is not Opus');
+
+    // Walk the pages; the final one must carry the end-of-stream flag, which
+    // oggmux only writes when the pipeline received EOS.
+    let offset = 0;
+    let lastHeaderType = 0;
+    while (offset + 27 <= bytes.length) {
+        assert(_ascii(bytes, offset, 4) === 'OggS', `corrupt Ogg page at ${offset}`);
+        lastHeaderType = bytes[offset + 5];
+        const segments = bytes[offset + 26];
+        let bodyLength = 0;
+        for (let i = 0; i < segments; i++)
+            bodyLength += bytes[offset + 27 + i];
+        offset += 27 + segments + bodyLength;
+    }
+    assert(offset === bytes.length, 'Ogg file ends with a truncated page');
+    assert((lastHeaderType & 0x04) !== 0, 'Ogg stream was not finalized with EOS');
+}
+
 const gstLaunch = GLib.find_program_in_path('gst-launch-1.0');
 
 test('runCommand terminates a timed out subprocess', async () => {
@@ -169,7 +194,7 @@ if (gstLaunch) {
         test('spawnLineProcess drains unhandled GStreamer messages through EOS', async () => {
         const path = GLib.build_filenamev([
             GLib.get_tmp_dir(),
-            `whisper-stt-message-heavy-${GLib.get_monotonic_time()}.wav`,
+            `whisper-stt-message-heavy-${GLib.get_monotonic_time()}.ogg`,
         ]);
         const levels = [];
         const command = buildRecordingCommand(path);
@@ -193,7 +218,7 @@ if (gstLaunch) {
             const elapsedMs = (GLib.get_monotonic_time() - started) / 1000;
             assert(elapsedMs < 1000, `message-heavy EOS took too long: ${elapsedMs} ms`);
             assert(levels.some(level => level > 0.3), 'recorded audio must supply speech levels');
-            _assertFinalizedWav(path);
+            _assertFinalizedOggOpus(path);
         } finally {
             await _forceCleanup(handle);
 
@@ -201,7 +226,7 @@ if (gstLaunch) {
                 if (GLib.file_test(path, GLib.FileTest.EXISTS))
                     GLib.unlink(path);
             } catch (error) {
-                console.error('Failed to remove message-heavy test WAV:', error);
+                console.error('Failed to remove message-heavy test recording:', error);
             }
         }
         });

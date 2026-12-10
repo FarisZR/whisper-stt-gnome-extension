@@ -71,6 +71,44 @@ export default class WhisperSttPreferences extends ExtensionPreferences {
         _addStringRow(apiGroup, settings, _('Prompt (optional)'), 'prompt');
         _addStringRow(apiGroup, settings, _('Response Format'), 'response-format', _('json or text'));
 
+        const audioGroup = new Adw.PreferencesGroup({
+            title: _('Audio Upload'),
+        });
+        page.add(audioGroup);
+
+        const audioFormatRow = new Adw.ComboRow({
+            title: _('Audio Format'),
+            subtitle: _('Opus is much smaller and faster. Use WAV only if your server rejects Opus.'),
+            model: Gtk.StringList.new([
+                _('Opus (recommended)'),
+                _('WAV (16 kHz mono)'),
+            ]),
+            selected: settings.get_string('audio-format') === 'wav' ? 1 : 0,
+        });
+        audioGroup.add(audioFormatRow);
+
+        const streamUploadRow = new Adw.SwitchRow({
+            title: _('Stream Audio While Recording'),
+            subtitle: _('Uploads as you speak so the transcript arrives sooner. Opus only.'),
+            active: settings.get_boolean('stream-upload'),
+        });
+        audioGroup.add(streamUploadRow);
+        settings.bind('stream-upload', streamUploadRow, 'active', Gio.SettingsBindFlags.DEFAULT);
+
+        const syncAudioFormat = () => {
+            const selected = settings.get_string('audio-format') === 'wav' ? 1 : 0;
+
+            if (audioFormatRow.get_selected() !== selected)
+                audioFormatRow.set_selected(selected);
+            streamUploadRow.set_sensitive(selected === 0);
+        };
+
+        audioFormatRow.connect('notify::selected', () => {
+            settings.set_string('audio-format', audioFormatRow.get_selected() === 1 ? 'wav' : 'opus');
+        });
+        settings.connect('changed::audio-format', syncAudioFormat);
+        syncAudioFormat();
+
         const proxyGroup = new Adw.PreferencesGroup({
             title: _('Proxy'),
         });

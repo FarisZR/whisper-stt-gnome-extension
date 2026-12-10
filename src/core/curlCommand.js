@@ -1,8 +1,16 @@
-function _pushForm(args, key, value) {
-    if (typeof value !== 'string' || value.trim().length === 0)
-        return;
+import {buildTranscriptionFields} from './multipartBody.js';
 
-    args.push('--form', `${key}=${value}`);
+const AUDIO_MIME_TYPES = {
+    ogg: 'audio/ogg',
+    opus: 'audio/ogg',
+    wav: 'audio/wav',
+};
+
+function _fileField(audioPath) {
+    const extension = audioPath.split('.').pop().toLowerCase();
+    const mimeType = AUDIO_MIME_TYPES[extension];
+
+    return mimeType ? `file=@${audioPath};type=${mimeType}` : `file=@${audioPath}`;
 }
 
 function _buildProxyOptions(settings) {
@@ -32,6 +40,30 @@ function _buildProxyOptions(settings) {
     return options;
 }
 
+function _buildConnectionArgs(settings) {
+    const args = [
+        // Never wait for a "100 Continue" round trip (up to 1 s) before sending audio.
+        '--header',
+        'Expect:',
+    ];
+
+    if (settings.bypassVpnEnabled === true &&
+        typeof settings.bypassVpnInterface === 'string' &&
+        settings.bypassVpnInterface.trim().length > 0) {
+        args.push('--interface', settings.bypassVpnInterface.trim());
+    }
+
+    if (typeof settings.apiKey === 'string' && settings.apiKey.trim().length > 0)
+        args.push('--header', `Authorization: Bearer ${settings.apiKey.trim()}`);
+
+    const proxyOptions = _buildProxyOptions(settings);
+
+    if (proxyOptions)
+        args.push(...proxyOptions);
+
+    return args;
+}
+
 export function buildCurlArgs(settings, audioPath) {
     const args = [
         'curl',
@@ -43,28 +75,35 @@ export function buildCurlArgs(settings, audioPath) {
         'POST',
         settings.endpoint,
         '--form',
-        `file=@${audioPath}`,
-        '--form',
-        `model=${settings.model}`,
+        _fileField(audioPath),
     ];
 
-    if (settings.bypassVpnEnabled === true &&
-        typeof settings.bypassVpnInterface === 'string' &&
-        settings.bypassVpnInterface.trim().length > 0) {
-        args.push('--interface', settings.bypassVpnInterface.trim());
-    }
+    // --form-string keeps values such as a prompt starting with "@" or "<"
+    // from being read as local file paths.
+    for (const [name, value] of buildTranscriptionFields(settings))
+        args.push('--form-string', `${name}=${value}`);
 
-    _pushForm(args, 'response_format', settings.responseFormat);
-    _pushForm(args, 'language', settings.language);
-    _pushForm(args, 'prompt', settings.prompt);
-
-    if (typeof settings.apiKey === 'string' && settings.apiKey.trim().length > 0)
-        args.push('--header', `Authorization: Bearer ${settings.apiKey.trim()}`);
-
-    const proxyOptions = _buildProxyOptions(settings);
-
-    if (proxyOptions)
-        args.push(...proxyOptions);
+    args.push(..._buildConnectionArgs(settings));
 
     return args;
+}
+
+// Starts a POST whose multipart body is read from stdin as it is written, so the
+// connection, TLS handshake and audio upload all happen while recording.
+export function buildStreamingCurlArgs(settings, boundary) {
+    return [
+        'curl',
+        '--silent',
+        '--show-error',
+        '--write-out',
+        '\n%{http_code}',
+        '--request',
+        'POST',
+        '--upload-file',
+        '-',
+        '--header',
+        `Content-Type: multipart/form-data; boundary=${boundary}`,
+        settings.endpoint,
+        ..._buildConnectionArgs(settings),
+    ];
 }

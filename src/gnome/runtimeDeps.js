@@ -4,12 +4,13 @@ import St from 'gi://St';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
-import {buildRecordingCommand} from '../core/pipelineCommand.js';
+import {buildRecordingCommand, getAudioFormat} from '../core/pipelineCommand.js';
 import {parseLevelLine} from '../core/levelParser.js';
 import {buildCurlArgs} from '../core/curlCommand.js';
 import {splitBodyAndStatus, parseTranscriptionResponse} from '../core/transcriptionParser.js';
 import {playTone} from '../core/tonePlayer.js';
 import {runCommand, spawnLineProcess} from './process.js';
+import {startStreamingUpload} from './streamingUpload.js';
 
 function _settingsToObject(settings) {
     return {
@@ -28,12 +29,15 @@ function _settingsToObject(settings) {
         proxyPassword: settings.get_string('proxy-password'),
         bypassVpnEnabled: settings.get_boolean('bypass-vpn-enabled'),
         bypassVpnInterface: settings.get_string('bypass-vpn-interface'),
+        audioFormat: settings.get_string('audio-format'),
+        streamUpload: settings.get_boolean('stream-upload'),
     };
 }
 
-function _createRecordingPath() {
-    const timestamp = GLib.uuid_string_random();
-    return GLib.build_filenamev([GLib.get_tmp_dir(), `whisper-stt-${timestamp}.wav`]);
+function _createRecordingPath(audioFormat) {
+    const id = GLib.uuid_string_random();
+    const {extension} = getAudioFormat(audioFormat);
+    return GLib.build_filenamev([GLib.get_tmp_dir(), `whisper-stt-${id}.${extension}`]);
 }
 
 function _deleteFile(path) {
@@ -46,15 +50,17 @@ function _deleteFile(path) {
     }
 }
 
-async function _transcribeRecording(path, settings, cancellable) {
-    const args = buildCurlArgs(settings, path);
-    const {stdout, stderr, success} = await runCommand(args, null, {cancellable});
+function _parseCurlResult({stdout, stderr, success}) {
     const {body, statusCode} = splitBodyAndStatus(stdout);
 
     if (!success && statusCode === 0)
         throw new Error(stderr || body || 'Transcription request failed');
 
     return parseTranscriptionResponse(body, statusCode);
+}
+
+async function _transcribeRecording(path, settings, cancellable) {
+    return _parseCurlResult(await runCommand(buildCurlArgs(settings, path), null, {cancellable}));
 }
 
 async function _copyToClipboard(text) {
@@ -64,18 +70,28 @@ async function _copyToClipboard(text) {
 export function createRuntimeDeps({settings, overlay, title}) {
     let transcription = null;
 
+    async function trackTranscription(request) {
+        const operation = new Gio.Cancellable();
+        transcription = operation;
+        try {
+            return await request(operation);
+        } finally {
+            if (transcription === operation)
+                transcription = null;
+        }
+    }
 
     return {
         getSettings() {
             return _settingsToObject(settings);
         },
 
-        createRecordingPath() {
-            return _createRecordingPath();
+        createRecordingPath(normalizedSettings) {
+            return _createRecordingPath(normalizedSettings?.audioFormat);
         },
 
-        async startRecording(path, onLevel) {
-            return spawnLineProcess(buildRecordingCommand(path), {
+        async startRecording(path, onLevel, normalizedSettings) {
+            return spawnLineProcess(buildRecordingCommand(path, normalizedSettings?.audioFormat), {
                 onStdoutLine: line => {
                     const level = parseLevelLine(line);
                     if (level !== null)
@@ -88,15 +104,20 @@ export function createRuntimeDeps({settings, overlay, title}) {
             });
         },
 
+        startUpload(path, normalizedSettings) {
+            const format = getAudioFormat(normalizedSettings.audioFormat);
+            if (!format.streamable)
+                return null;
+
+            return startStreamingUpload(path, normalizedSettings, {mimeType: format.mimeType});
+        },
+
+        async finishUpload(upload) {
+            return trackTranscription(async operation => _parseCurlResult(await upload.finish(operation)));
+        },
+
         async transcribeRecording(path, normalizedSettings) {
-            const operation = new Gio.Cancellable();
-            transcription = operation;
-            try {
-                return await _transcribeRecording(path, normalizedSettings, operation);
-            } finally {
-                if (transcription === operation)
-                    transcription = null;
-            }
+            return trackTranscription(operation => _transcribeRecording(path, normalizedSettings, operation));
         },
 
         cancelTranscription() {

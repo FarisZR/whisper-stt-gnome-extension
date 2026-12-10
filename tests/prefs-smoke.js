@@ -51,5 +51,15 @@ if (settings.get_boolean('sounds-enabled'))
 settings.set_boolean('sounds-enabled', true);
 if (!sounds.active)
     throw new Error('External sound preference changes must update the switch');
+const audioFormat = findRow(window, 'Audio Format');
+const streamUpload = findRow(window, 'Stream Audio While Recording');
+if (audioFormat.selected !== 0 || !streamUpload.active || !streamUpload.sensitive)
+    throw new Error('Opus with streaming must be the default');
+audioFormat.selected = 1;
+if (settings.get_string('audio-format') !== 'wav' || streamUpload.sensitive)
+    throw new Error('Choosing WAV must reach GSettings and disable streaming');
+settings.set_string('audio-format', 'opus');
+if (audioFormat.selected !== 0 || !streamUpload.sensitive)
+    throw new Error('External audio format changes must reach the combo row');
 window.close();
 print('Preferences construction and bidirectional bindings passed.');

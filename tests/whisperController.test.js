@@ -12,7 +12,7 @@ function createDeps(overrides = {}) {
         },
         createRecordingPath() {
             calls.push('createRecordingPath');
-            return '/tmp/recording.wav';
+            return '/tmp/recording.ogg';
         },
         async startRecording(path, onLevel) {
             calls.push(`startRecording:${path}`);
@@ -94,7 +94,7 @@ test('disable during transcription suppresses late clipboard and notifications',
     finish('late text');
     await pending;
     assert(!calls.slice(afterDisable).some(c => /^(copyToClipboard|notify|playTone):/.test(c)));
-    assert(calls.includes('cleanupRecording:/tmp/recording.wav'));
+    assert(calls.includes('cleanupRecording:/tmp/recording.ogg'));
 });
 
 test('second toggle stops, transcribes, copies and plays tone', async () => {
@@ -361,7 +361,7 @@ test('disable while recording stops resources and cleans up', async () => {
     assertEqual(controller.state, 'idle');
     assert(calls.includes('hideOverlay'));
     assert(calls.includes('recording.stop'));
-    assert(calls.includes('cleanupRecording:/tmp/recording.wav'));
+    assert(calls.includes('cleanupRecording:/tmp/recording.ogg'));
 });
 
 test('disable bounds recorder shutdown separately from transcription finalization', async () => {
@@ -387,7 +387,7 @@ test('disable bounds recorder shutdown separately from transcription finalizatio
     assertEqual(controller.state, 'idle');
     assert(elapsedMs < 1000, `disable took ${elapsedMs} ms`);
     assert(calls.includes('recording.stop'));
-    assert(calls.includes('cleanupRecording:/tmp/recording.wav'));
+    assert(calls.includes('cleanupRecording:/tmp/recording.ogg'));
 });
 
 test('disable from idle is a no-op', async () => {
@@ -433,4 +433,168 @@ test('transcription timeout returns to idle and permits another recording', asyn
     await controller.toggle();
     assertEqual(controller.state, 'recording');
     await controller.disable();
+});
+
+function createUploadDeps(overrides = {}) {
+    const upload = {
+        aborted: 0,
+        abort() {
+            upload.aborted += 1;
+        },
+    };
+    const created = createDeps({
+        startUpload(path, settings) {
+            created.calls.push(`startUpload:${path}:${settings.audioFormat}`);
+            return upload;
+        },
+        async finishUpload(handle) {
+            created.calls.push(`finishUpload:${handle === upload}`);
+            return 'streamed text';
+        },
+        ...overrides,
+    });
+
+    return {...created, upload};
+}
+
+test('recording starts a streaming upload and uses its transcript', async () => {
+    const {deps, calls} = createUploadDeps();
+    const controller = new WhisperController(deps);
+
+    await controller.toggle();
+    assert(calls.includes('startUpload:/tmp/recording.ogg:opus'));
+    await controller.toggle();
+
+    assert(calls.indexOf('recording.stop') < calls.indexOf('finishUpload:true'));
+    assert(!calls.includes('transcribeRecording'));
+    assert(calls.includes('copyToClipboard:streamed text'));
+});
+
+test('recording settings choose the file and recorder format', async () => {
+    const {deps, calls} = createUploadDeps({
+        getSettings() {
+            return {audioFormat: 'wav'};
+        },
+        createRecordingPath(settings) {
+            calls.push(`createRecordingPath:${settings.audioFormat}`);
+            return '/tmp/recording.wav';
+        },
+        async startRecording(path, onLevel, settings) {
+            calls.push(`startRecording:${settings.audioFormat}`);
+            onLevel(0.4);
+            return {async stop() {}};
+        },
+    });
+    const controller = new WhisperController(deps);
+
+    await controller.toggle();
+
+    assert(calls.includes('createRecordingPath:wav'));
+    assert(calls.includes('startRecording:wav'));
+});
+
+test('disabled streaming setting skips the streaming upload', async () => {
+    const {deps, calls} = createUploadDeps({
+        getSettings() {
+            return {streamUpload: false};
+        },
+    });
+    const controller = new WhisperController(deps);
+
+    await controller.toggle();
+    await controller.toggle();
+
+    assert(!calls.some(c => c.startsWith('startUpload:')));
+    assert(calls.includes('transcribeRecording'));
+});
+
+test('failed streaming upload falls back to a regular upload', async () => {
+    const {deps, calls, upload} = createUploadDeps({
+        async finishUpload() {
+            calls.push('finishUpload');
+            throw new Error('connection reset');
+        },
+    });
+    const controller = new WhisperController(deps);
+
+    await controller.toggle();
+    await controller.toggle();
+
+    assert(calls.indexOf('finishUpload') < calls.indexOf('transcribeRecording'));
+    assert(calls.includes('copyToClipboard:hello world'));
+    assertEqual(upload.aborted, 1);
+});
+
+test('streaming upload that cannot start falls back to a regular upload', async () => {
+    const {deps, calls} = createUploadDeps({
+        startUpload() {
+            throw new Error('curl missing');
+        },
+    });
+    const controller = new WhisperController(deps);
+
+    await controller.toggle();
+    await controller.toggle();
+
+    assert(calls.includes('copyToClipboard:hello world'));
+});
+
+test('streaming upload is aborted when no speech is detected', async () => {
+    const {deps, calls, upload} = createUploadDeps({
+        async startRecording(path, onLevel) {
+            onLevel(0);
+            return {async stop() {}};
+        },
+    });
+    const controller = new WhisperController(deps);
+
+    await controller.toggle();
+    await controller.toggle();
+
+    assertEqual(upload.aborted, 1);
+    assert(!calls.some(c => c.startsWith('finishUpload')));
+    assert(!calls.includes('transcribeRecording'));
+});
+
+test('disable while recording aborts the streaming upload', async () => {
+    const {deps, upload} = createUploadDeps();
+    const controller = new WhisperController(deps);
+
+    await controller.toggle();
+    await controller.disable();
+
+    assertEqual(upload.aborted, 1);
+});
+
+test('replacing a streamed transcription does not fall back or copy stale text', async () => {
+    let finishStream;
+    let uploads = 0;
+    const {deps, calls} = createUploadDeps({
+        startUpload() {
+            uploads += 1;
+            return {abort() {}};
+        },
+        finishUpload() {
+            calls.push('finishUpload');
+            return new Promise((_resolve, reject) => { finishStream = reject; });
+        },
+        cancelTranscription() {
+            finishStream?.(new Error('cancelled'));
+        },
+    });
+    const controller = new WhisperController(deps);
+
+    await controller.toggle();
+    const pending = controller.toggle();
+    for (let i = 0; i < 100 && !finishStream; i += 1)
+        await Promise.resolve();
+    assert(finishStream, 'streaming finish was not reached');
+
+    await controller.toggle();
+    await pending;
+
+    assertEqual(controller.state, 'recording');
+    assertEqual(uploads, 2);
+    assert(!calls.includes('transcribeRecording'));
+    assert(!calls.some(c => c.startsWith('copyToClipboard:')));
 });

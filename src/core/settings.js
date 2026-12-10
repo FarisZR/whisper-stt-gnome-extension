@@ -4,6 +4,7 @@ const DEFAULT_RESPONSE_FORMAT = 'json';
 const DEFAULT_PROXY_PORT = '1080';
 const DEFAULT_PROXY_TYPE = 'socks5';
 const DEFAULT_SOUNDS_ENABLED = true;
+const DEFAULT_AUDIO_FORMAT = 'opus';
 
 function _asTrimmedString(value) {
     if (typeof value !== 'string')
@@ -15,6 +16,11 @@ function _asTrimmedString(value) {
 function _normalizeProxyType(value) {
     const proxyType = _asTrimmedString(value).toLowerCase();
     return proxyType === 'http' ? 'http' : DEFAULT_PROXY_TYPE;
+}
+
+function _normalizeAudioFormat(value) {
+    const audioFormat = _asTrimmedString(value).toLowerCase();
+    return audioFormat === 'wav' ? 'wav' : DEFAULT_AUDIO_FORMAT;
 }
 
 export function normalizeSettings(raw = {}) {
@@ -33,6 +39,8 @@ export function normalizeSettings(raw = {}) {
     const proxyPassword = _asTrimmedString(raw.proxyPassword);
     const bypassVpnEnabled = raw.bypassVpnEnabled === true;
     const bypassVpnInterface = _asTrimmedString(raw.bypassVpnInterface);
+    const audioFormat = _normalizeAudioFormat(raw.audioFormat);
+    const streamUpload = raw.streamUpload !== false;
 
     return {
         endpoint,
@@ -50,5 +58,7 @@ export function normalizeSettings(raw = {}) {
         proxyPassword,
         bypassVpnEnabled,
         bypassVpnInterface,
+        audioFormat,
+        streamUpload,
     };
 }

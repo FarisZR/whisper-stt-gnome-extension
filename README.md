@@ -23,7 +23,7 @@ brew install --cask whisper-stt-gnome-extension
 The cask installs into `~/.local/share/gnome-shell/extensions/whisper-stt@fariszr.com`
 for the user running Homebrew. Move an existing manual installation out of the
 way first. Install your distribution's GStreamer tools/plugins (including
-PulseAudio), curl, and `canberra-gtk-play` for notification sounds.
+PulseAudio and Opus/Ogg from gst-plugins-base), curl, and `canberra-gtk-play` for notification sounds.
 Log out and back in, then enable and configure the extension:
 
 ```bash
@@ -68,6 +68,8 @@ gnome-extensions enable whisper-stt@fariszr.com
 - Press again during transcription to discard that request and start a new recording
 - Live voice graph overlay while recording
 - OpenAI-style `/v1/audio/transcriptions` request flow
+- Uploads compact mono Opus (Ogg, 24 kbit/s) instead of uncompressed WAV
+- Streams audio to the endpoint while you speak, so the transcript arrives right after you stop
 - Works with empty API key (no Authorization header sent)
 - Copies transcript to the GNOME clipboard
 - One light success sound, with an option to mute all sounds and keep notifications
@@ -82,8 +84,20 @@ Open extension preferences and configure:
 - `API Key` (optional)
 - `Language` and `Prompt` (optional)
 - `Response Format` (`json` or `text`)
+- `Audio Format` (`Opus`, default; or `WAV` 16 kHz mono for servers that only accept WAV, such as whisper.cpp without `--convert`)
+- `Stream Audio While Recording` (default on, Opus only)
 - `Bypass VPN connections` (optional, binds requests to a local interface like `enp6s0`)
 - Toggle shortcut accelerator string
+
+### Streaming uploads
+
+With streaming on, the extension opens the transcription request as soon as
+recording starts and sends the Opus audio as it is recorded, using a chunked
+(HTTP/1.1) or streamed (HTTP/2) multipart upload. Connection setup and upload
+happen while you speak, so stopping only waits for the server to transcribe.
+If the streamed request fails for any reason (for example a server that rejects
+chunked uploads), the finished recording is uploaded again the regular way.
+Recordings with no detected speech cancel the request before it completes.
 
 ### Bypass VPN for this extension
 
@@ -155,8 +169,8 @@ repairs incomplete draft uploads and preserves already published assets.
 `extension.js` owns the Shell shortcut and overlay lifecycle. `WhisperController`
 owns the recording session and transcription flow through injected dependencies.
 `src/core` contains request, audio-level and speech policies; `src/gnome` adapts
-them to Shell, GSettings and subprocesses. The recorder supplies both the WAV
-and speech levels from the same microphone stream. `prefs.js` binds widgets to
+them to Shell, GSettings and subprocesses. The recorder supplies both the uploaded
+audio and speech levels from the same microphone stream. `prefs.js` binds widgets to
 GSettings; `scripts/package.sh` produces the shared install/release payload.
 
 See [the decision log](docs/untangle-decisions.md) for the structural inventory,

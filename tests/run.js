@@ -6,6 +6,8 @@ import './levelParser.test.js';
 import './speechDetector.test.js';
 import './transcriptionParser.test.js';
 import './curlCommand.test.js';
+import './multipartBody.test.js';
+import './streamingUpload.test.js';
 import './tonePlayer.test.js';
 import './whisperController.test.js';
 

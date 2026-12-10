@@ -51,6 +51,27 @@
         Response format sent to the endpoint. Typical values are json or text.
       </description>
     </key>
+    <key name="audio-format" type="s">
+      <choices>
+        <choice value='opus'/>
+        <choice value='wav'/>
+      </choices>
+      <default>'opus'</default>
+      <summary>Upload audio format</summary>
+      <description>
+        opus uploads compact Ogg Opus (recommended). wav uploads 16 kHz mono WAV
+        for servers that only accept WAV, such as whisper.cpp without --convert.
+      </description>
+    </key>
+    <key name="stream-upload" type="b">
+      <default>true</default>
+      <summary>Stream audio while recording</summary>
+      <description>
+        Start the transcription request when recording begins and upload Opus audio
+        as it is recorded, so the transcript arrives sooner. Falls back to a regular
+        upload if streaming fails. Not used with the wav format.
+      </description>
+    </key>
     <key name="proxy-enabled" type="b">
       <default>false</default>
       <summary>Enable proxy</summary>

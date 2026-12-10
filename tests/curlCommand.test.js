@@ -1,5 +1,5 @@
 import {test, assert, assertEqual} from './harness.js';
-import {buildCurlArgs} from '../src/core/curlCommand.js';
+import {buildCurlArgs, buildStreamingCurlArgs} from '../src/core/curlCommand.js';
 
 const baseSettings = {
     endpoint: 'https://api.openai.com/v1/audio/transcriptions',
@@ -23,8 +23,18 @@ test('buildCurlArgs includes bearer header when api key exists', () => {
 
     assertEqual(args[0], 'curl');
     assert(args.includes('Authorization: Bearer secret'));
-    assert(args.includes('file=@/tmp/audio.wav'));
+    assert(args.includes('file=@/tmp/audio.wav;type=audio/wav'));
     assert(args.includes('model=whisper-1'));
+});
+
+test('buildCurlArgs labels Ogg Opus uploads as audio/ogg', () => {
+    const args = buildCurlArgs(baseSettings, '/tmp/audio.ogg');
+    assert(args.includes('file=@/tmp/audio.ogg;type=audio/ogg'));
+});
+
+test('buildCurlArgs leaves unknown audio types for curl to infer', () => {
+    const args = buildCurlArgs(baseSettings, '/tmp/audio.bin');
+    assert(args.includes('file=@/tmp/audio.bin'));
 });
 
 test('buildCurlArgs omits bearer header when api key is empty', () => {
@@ -171,4 +181,32 @@ test('buildCurlArgs supports proxy auth with username only', () => {
     assert(args.includes('--proxy-user'));
     assert(args.includes('alice'));
     assert(!args.includes('alice:'));
+});
+
+test('buildCurlArgs sends text fields literally and skips Expect: 100-continue', () => {
+    const args = buildCurlArgs({...baseSettings, prompt: '@/etc/passwd'}, '/tmp/audio.ogg');
+    const promptIndex = args.indexOf('prompt=@/etc/passwd');
+
+    assert(promptIndex > 0);
+    assertEqual(args[promptIndex - 1], '--form-string');
+    assertEqual(args[args.indexOf('model=whisper-1') - 1], '--form-string');
+    assertEqual(args[args.indexOf('Expect:') - 1], '--header');
+});
+
+test('buildStreamingCurlArgs uploads a multipart body from stdin', () => {
+    const args = buildStreamingCurlArgs({
+        ...baseSettings,
+        bypassVpnEnabled: true,
+        bypassVpnInterface: 'enp6s0',
+    }, 'BOUNDARY');
+
+    assertEqual(args[0], 'curl');
+    assertEqual(args[args.indexOf('--upload-file') + 1], '-');
+    assertEqual(args[args.indexOf('--request') + 1], 'POST');
+    assert(args.includes('Content-Type: multipart/form-data; boundary=BOUNDARY'));
+    assert(args.includes('Expect:'));
+    assert(args.includes('Authorization: Bearer secret'));
+    assert(args.includes('enp6s0'));
+    assert(args.includes(baseSettings.endpoint));
+    assert(!args.includes('--form'));
 });
